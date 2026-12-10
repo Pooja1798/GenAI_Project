@@ -21,56 +21,22 @@ import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
 import PictureAsPdfOutlinedIcon from '@mui/icons-material/PictureAsPdfOutlined';
 import SendRoundedIcon from '@mui/icons-material/SendRounded';
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '';
-const SESSION_STORAGE_KEY = 'document-qa-session-id';
-const ALL_DOCUMENTS = 'all';
-const MAX_FILE_SIZE = 50 * 1024 * 1024;
-const ALLOWED_EXTENSIONS = new Set(['.pdf', '.docx', '.txt']);
-const FACT_CATEGORIES = [
-  ['parties', 'Parties'],
-  ['dates', 'Dates'],
-  ['claims', 'Claims'],
-  ['obligations', 'Obligations'],
-  ['issues', 'Issues'],
-  ['action_items', 'Action items'],
-];
+import {
+  ALLOWED_EXTENSIONS,
+  ALL_DOCUMENTS,
+  API_BASE_URL,
+  FACT_CATEGORIES,
+  MAX_FILE_SIZE_BYTES,
+  SESSION_STORAGE_KEY,
+} from './constants';
+import {
+  ApiError,
+  apiRequest as sendApiRequest,
+  getErrorMessage,
+} from './api.js';
 
-class ApiError extends Error {
-  constructor(message, statusCode) {
-    super(message);
-    this.statusCode = statusCode;
-  }
-}
-
-async function apiRequest(path, { sessionId, ...options } = {}) {
-  const headers = new Headers(options.headers);
-  if (sessionId) {
-    headers.set('X-Session-ID', sessionId);
-  }
-
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    ...options,
-    headers,
-  });
-  const responseText = response.status === 204 ? '' : await response.text();
-  let payload = null;
-
-  if (responseText) {
-    try {
-      payload = JSON.parse(responseText);
-    } catch (error) {
-      throw new Error(`The API returned an invalid response: ${error.message}`);
-    }
-  }
-
-  if (!response.ok) {
-    throw new ApiError(
-      payload?.detail ?? `The API request failed (${response.status}).`,
-      response.status,
-    );
-  }
-
-  return payload;
+function apiRequest(path, options = {}) {
+  return sendApiRequest(path, { ...options, baseUrl: API_BASE_URL });
 }
 
 let sessionInitialization;
@@ -114,13 +80,6 @@ function formatFileSize(sizeBytes) {
   return sizeBytes >= 1024 * 1024
     ? `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`
     : `${Math.max(1, Math.round(sizeBytes / 1024))} KB`;
-}
-
-function getErrorMessage(error) {
-  if (error instanceof Error) {
-    return error.message;
-  }
-  return 'The request failed. Please try again.';
 }
 
 function App() {
@@ -189,7 +148,7 @@ function App() {
         errors.push(`${file.name}: choose a PDF, DOCX, or TXT file.`);
         continue;
       }
-      if (file.size > MAX_FILE_SIZE) {
+      if (file.size > MAX_FILE_SIZE_BYTES) {
         errors.push(`${file.name}: the file exceeds the 50 MB limit.`);
         continue;
       }
@@ -526,7 +485,7 @@ function App() {
               {isBusy && <LinearProgress aria-label="Working with documents" />}
               {sessionError && (
                 <Alert severity="error">
-                  Could not connect to the document API: {sessionError}
+                  Could not connect to the document service. Please try again.
                 </Alert>
               )}
               {uploadError && (

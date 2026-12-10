@@ -1,16 +1,14 @@
 import re
-import xml.etree.ElementTree as ElementTree
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from defusedxml import ElementTree
+from defusedxml.common import DefusedXmlException
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
-
-CHUNK_SIZE = 1200
-CHUNK_OVERLAP = 200
-WORD_NAMESPACE = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+from .constants import TEXT_CHUNK_OVERLAP, TEXT_CHUNK_SIZE, WORD_NAMESPACE
 
 
 class DocumentExtractionError(Exception):
@@ -49,6 +47,7 @@ def extract_pages(path: Path, extension: str) -> list[tuple[int | None, str]]:
         OSError,
         zipfile.BadZipFile,
         ElementTree.ParseError,
+        DefusedXmlException,
         KeyError,
     ) as error:
         raise DocumentExtractionError("The document could not be read.") from error
@@ -62,7 +61,7 @@ def chunk_pages(pages: list[tuple[int | None, str]]) -> list[TextChunk]:
         normalized_text = re.sub(r"\s+", " ", page_text).strip()
         start = 0
         while start < len(normalized_text):
-            end = min(start + CHUNK_SIZE, len(normalized_text))
+            end = min(start + TEXT_CHUNK_SIZE, len(normalized_text))
             if end < len(normalized_text):
                 boundary = normalized_text.rfind(" ", start, end)
                 if boundary > start:
@@ -81,7 +80,7 @@ def chunk_pages(pages: list[tuple[int | None, str]]) -> list[TextChunk]:
             if end >= len(normalized_text):
                 break
 
-            next_start = max(start + 1, end - CHUNK_OVERLAP)
+            next_start = max(start + 1, end - TEXT_CHUNK_OVERLAP)
             next_boundary = normalized_text.find(" ", next_start, end)
             start = next_boundary + 1 if next_boundary >= 0 else next_start
 

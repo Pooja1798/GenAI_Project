@@ -5,10 +5,7 @@ from .answering import (
     create_azure_client,
     get_chat_deployment,
 )
-
-
-MAX_SUMMARY_CHUNKS = 100
-SUMMARY_BATCH_SIZE = 10
+from .constants import MAX_SUMMARY_CHUNKS, SUMMARY_BATCH_SIZE
 
 
 class SummaryLimitError(Exception):

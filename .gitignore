@@ -1,5 +1,7 @@
 node_modules/
 dist/
+.coverage
+htmlcov/
 *.local
 backend/data/
 backend/.venv/

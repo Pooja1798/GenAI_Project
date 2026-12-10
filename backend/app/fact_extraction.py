@@ -7,7 +7,7 @@ from .answering import (
     create_azure_client,
     get_chat_deployment,
 )
-from .summarization import MAX_SUMMARY_CHUNKS, SUMMARY_BATCH_SIZE
+from .constants import MAX_SUMMARY_CHUNKS, SUMMARY_BATCH_SIZE
 
 
 FACT_FIELDS = (

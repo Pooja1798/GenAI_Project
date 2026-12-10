@@ -3,14 +3,14 @@ import json
 import re
 import secrets
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Iterator
 from uuid import uuid4
 
+from .constants import SESSION_TTL
 from .documents import TextChunk
-
-
-SESSION_TTL = timedelta(hours=24)
 
 
 def utc_now() -> datetime:
@@ -364,11 +364,16 @@ class DocumentStore:
         for row in rows:
             (self.files_dir / row["storage_name"]).unlink(missing_ok=True)
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         connection = sqlite3.connect(self.database_path)
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys = ON")
-        return connection
+        try:
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA foreign_keys = ON")
+            with connection:
+                yield connection
+        finally:
+            connection.close()
 
     @staticmethod
     def _hash_token(token: str) -> str:

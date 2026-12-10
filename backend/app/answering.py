@@ -3,6 +3,11 @@ from collections.abc import Sequence
 
 from openai import AzureOpenAI
 
+from .constants import (
+    DEFAULT_AZURE_OPENAI_API_VERSION,
+    DEFAULT_AZURE_OPENAI_CHAT_DEPLOYMENT,
+)
+
 
 DEFAULT_ANSWER_PROMPT = (
     "Answer the question using only the supplied document excerpts. "
@@ -39,12 +44,16 @@ def create_azure_client() -> AzureOpenAI:
     return AzureOpenAI(
         azure_endpoint=endpoint,
         api_key=api_key,
-        api_version=os.getenv("AZURE_OPENAI_API_VERSION", "2024-10-21"),
+        api_version=os.getenv(
+            "AZURE_OPENAI_API_VERSION", DEFAULT_AZURE_OPENAI_API_VERSION
+        ),
     )
 
 
 def get_chat_deployment() -> str:
-    return os.getenv("AZURE_OPENAI_CHAT_DEPLOYMENT", "gpt-4o-mini")
+    return os.getenv(
+        "AZURE_OPENAI_CHAT_DEPLOYMENT", DEFAULT_AZURE_OPENAI_CHAT_DEPLOYMENT
+    )
 
 
 def generate_answer(

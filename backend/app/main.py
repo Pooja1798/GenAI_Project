@@ -1,6 +1,7 @@
 import codecs
 import logging
 import os
+import time
 import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path, PurePosixPath
@@ -18,35 +19,26 @@ from .answering import (
     CHAT_ANSWER_PROMPT,
     generate_answer,
 )
+from .constants import (
+    ALLOWED_UPLOAD_TYPES,
+    MAX_DOCX_EXPANDED_SIZE_BYTES,
+    MAX_DOCX_XML_SIZE_BYTES,
+    MAX_FILE_SIZE_BYTES,
+    MAX_SUMMARY_CHUNKS,
+    UPLOAD_READ_CHUNK_SIZE,
+)
 from .documents import DocumentExtractionError, extract_and_chunk
 from .fact_extraction import (
     FactExtractionError,
     extract_facts,
 )
 from .storage import DocumentStore
-from .summarization import (
-    MAX_SUMMARY_CHUNKS,
-    SummaryLimitError,
-    summarize_documents,
-)
+from .summarization import SummaryLimitError, summarize_documents
 
 
 load_dotenv(dotenv_path=Path(__file__).resolve().parents[1] / ".env")
 
 logger = logging.getLogger(__name__)
-
-MAX_FILE_SIZE = 50 * 1024 * 1024
-MAX_DOCX_EXPANDED_SIZE = 200 * 1024 * 1024
-MAX_DOCX_XML_SIZE = 50 * 1024 * 1024
-CHUNK_SIZE = 1024 * 1024
-ALLOWED_TYPES = {
-    ".pdf": ("application/pdf", "PDF"),
-    ".docx": (
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        "DOCX",
-    ),
-    ".txt": ("text/plain", "TXT"),
-}
 
 
 class SearchRequest(BaseModel):
@@ -78,7 +70,7 @@ def validate_file(path: Path, extension: str) -> None:
         decoder = codecs.getincrementaldecoder("utf-8-sig")()
         try:
             with path.open("rb") as document:
-                while chunk := document.read(CHUNK_SIZE):
+                while chunk := document.read(UPLOAD_READ_CHUNK_SIZE):
                     decoder.decode(chunk)
                 decoder.decode(b"", final=True)
         except UnicodeDecodeError as error:
@@ -98,8 +90,9 @@ def validate_file(path: Path, extension: str) -> None:
                         status_code=415, detail="The file is not a valid DOCX document."
                     )
                 if (
-                    xml_entry.file_size > MAX_DOCX_XML_SIZE
-                    or sum(entry.file_size for entry in entries) > MAX_DOCX_EXPANDED_SIZE
+                    xml_entry.file_size > MAX_DOCX_XML_SIZE_BYTES
+                    or sum(entry.file_size for entry in entries)
+                    > MAX_DOCX_EXPANDED_SIZE_BYTES
                 ):
                     raise HTTPException(
                         status_code=413,
@@ -125,6 +118,26 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
 
     app = FastAPI(title="Document Q&A API", version="0.1.0", lifespan=lifespan)
     app.state.document_store = store
+
+    @app.middleware("http")
+    async def log_api_event(request, call_next):
+        # Log request metadata only; never include session tokens, request bodies, or headers.
+        started_at = time.perf_counter()
+        status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
+        try:
+            response = await call_next(request)
+            status_code = response.status_code
+            return response
+        finally:
+            elapsed_ms = (time.perf_counter() - started_at) * 1000
+            logger.info(
+                "api_event method=%s path=%s status=%s duration_ms=%.2f",
+                request.method,
+                request.url.path,
+                status_code,
+                elapsed_ms,
+            )
+
     allowed_origins = os.environ.get(
         "CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
     )
@@ -161,23 +174,23 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         filename = (file.filename or "").replace("\\", "/")
         filename = PurePosixPath(filename).name
         extension = Path(filename).suffix.lower()
-        if extension not in ALLOWED_TYPES:
+        if extension not in ALLOWED_UPLOAD_TYPES:
             raise HTTPException(
                 status_code=415, detail="Only PDF, DOCX, and TXT files are supported."
             )
         if not filename:
             raise HTTPException(status_code=400, detail="A filename is required.")
 
-        content_type, _ = ALLOWED_TYPES[extension]
+        content_type, _ = ALLOWED_UPLOAD_TYPES[extension]
         storage_name = f"{uuid4()}{extension}"
         destination = store.files_dir / storage_name
         size_bytes = 0
         saved = False
         try:
             with destination.open("xb") as output:
-                while chunk := file.file.read(CHUNK_SIZE):
+                while chunk := file.file.read(UPLOAD_READ_CHUNK_SIZE):
                     size_bytes += len(chunk)
-                    if size_bytes > MAX_FILE_SIZE:
+                    if size_bytes > MAX_FILE_SIZE_BYTES:
                         raise HTTPException(
                             status_code=413, detail="The file exceeds the 50 MB limit."
                         )
@@ -245,12 +258,16 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         try:
             answer = generate_answer(request.question, cited_sources)
         except AnswerConfigurationError as error:
-            raise HTTPException(status_code=503, detail=str(error)) from error
+            logger.error("AI provider configuration is unavailable.")
+            raise HTTPException(
+                status_code=503,
+                detail="The answer service is temporarily unavailable. Please try again later.",
+            ) from error
         except (AnswerGenerationError, OpenAIError) as error:
             logger.exception("Azure OpenAI answer generation failed")
             raise HTTPException(
                 status_code=502,
-                detail="Azure OpenAI could not generate an answer. Please try again.",
+                detail="The answer could not be generated. Please try again.",
             ) from error
 
         return {
@@ -305,12 +322,16 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
                     system_prompt=CHAT_ANSWER_PROMPT,
                 )
             except AnswerConfigurationError as error:
-                raise HTTPException(status_code=503, detail=str(error)) from error
+                logger.error("AI provider configuration is unavailable.")
+                raise HTTPException(
+                    status_code=503,
+                    detail="The answer service is temporarily unavailable. Please try again later.",
+                ) from error
             except (AnswerGenerationError, OpenAIError) as error:
                 logger.exception("Azure OpenAI chat generation failed")
                 raise HTTPException(
                     status_code=502,
-                    detail="Azure OpenAI could not answer the question. Please try again.",
+                    detail="The answer could not be generated. Please try again.",
                 ) from error
 
         store.add_chat_turn(
@@ -355,18 +376,22 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         try:
             facts = extract_facts(cited_sources)
         except AnswerConfigurationError as error:
-            raise HTTPException(status_code=503, detail=str(error)) from error
+            logger.error("AI provider configuration is unavailable.")
+            raise HTTPException(
+                status_code=503,
+                detail="The fact extraction service is temporarily unavailable. Please try again later.",
+            ) from error
         except FactExtractionError as error:
             logger.exception("Azure OpenAI fact extraction failed")
             raise HTTPException(
                 status_code=502,
-                detail="Azure OpenAI returned invalid fact data. Please try again.",
+                detail="Facts could not be extracted from these documents. Please try again.",
             ) from error
         except OpenAIError as error:
             logger.exception("Azure OpenAI fact extraction failed")
             raise HTTPException(
                 status_code=502,
-                detail="Azure OpenAI could not extract facts. Please try again.",
+                detail="Facts could not be extracted from these documents. Please try again.",
             ) from error
 
         return {
@@ -415,14 +440,18 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         try:
             summary = summarize_documents(cited_sources)
         except AnswerConfigurationError as error:
-            raise HTTPException(status_code=503, detail=str(error)) from error
+            logger.error("AI provider configuration is unavailable.")
+            raise HTTPException(
+                status_code=503,
+                detail="The summary service is temporarily unavailable. Please try again later.",
+            ) from error
         except SummaryLimitError as error:
             raise HTTPException(status_code=413, detail=str(error)) from error
         except (AnswerGenerationError, OpenAIError) as error:
             logger.exception("Azure OpenAI document summarization failed")
             raise HTTPException(
                 status_code=502,
-                detail="Azure OpenAI could not summarize the documents. Please try again.",
+                detail="The documents could not be summarized. Please try again.",
             ) from error
 
         return {

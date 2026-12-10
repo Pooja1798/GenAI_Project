@@ -1,3 +1,4 @@
+import logging
 from io import BytesIO
 from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -5,6 +6,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from fastapi.testclient import TestClient
 from reportlab.pdfgen import canvas
 
+from backend.app.answering import AnswerConfigurationError
 from backend.app.documents import chunk_pages
 from backend.app.main import create_app
 
@@ -102,6 +104,32 @@ def test_accepts_docx_and_rejects_mismatched_content(tmp_path):
         assert rejected.status_code == 415
 
 
+def test_rejects_docx_with_forbidden_xml_entities(tmp_path):
+    output = BytesIO()
+    malicious_xml = (
+        '<!DOCTYPE w:document [<!ENTITY payload "blocked">]>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/'
+        'wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>&payload;</w:t>'
+        "</w:r></w:p></w:body></w:document>"
+    )
+    with ZipFile(output, "w", ZIP_DEFLATED) as document:
+        document.writestr("[Content_Types].xml", "<Types/>")
+        document.writestr("word/document.xml", malicious_xml)
+
+    with TestClient(create_app(tmp_path)) as client:
+        session = client.post("/api/sessions").json()["session_id"]
+        headers = {"X-Session-ID": session}
+        response = client.post(
+            "/api/documents",
+            headers=headers,
+            files={"file": ("untrusted.docx", output.getvalue(), "application/octet-stream")},
+        )
+
+        assert response.status_code == 422
+        assert response.json()["detail"] == "The document could not be read."
+        assert client.get("/api/documents", headers=headers).json()["documents"] == []
+
+
 def test_extracts_docx_and_indexes_pdf_with_page_citations(tmp_path):
     with TestClient(create_app(tmp_path)) as client:
         session = client.post("/api/sessions").json()["session_id"]
@@ -191,6 +219,31 @@ def test_session_cannot_access_another_sessions_documents(tmp_path):
         assert search.json()["results"] == []
 
 
+def test_sql_like_filename_and_search_input_are_treated_as_data(tmp_path):
+    injected_filename = "report'); DROP TABLE documents;--.txt"
+    injected_question = "' OR 1=1; DROP TABLE documents;--"
+    with TestClient(create_app(tmp_path)) as client:
+        session = client.post("/api/sessions").json()["session_id"]
+        headers = {"X-Session-ID": session}
+        uploaded = client.post(
+            "/api/documents",
+            headers=headers,
+            files={"file": (injected_filename, b"ordinary document text", "text/plain")},
+        )
+        search = client.post(
+            "/api/search",
+            headers=headers,
+            json={"question": injected_question},
+        )
+        documents = client.get("/api/documents", headers=headers)
+
+    assert uploaded.status_code == 201
+    assert search.status_code == 200
+    assert search.json()["results"] == []
+    assert documents.status_code == 200
+    assert documents.json()["documents"][0]["filename"] == injected_filename
+
+
 def test_rejects_upload_without_a_session(tmp_path):
     with TestClient(create_app(tmp_path)) as client:
         response = client.post(
@@ -254,6 +307,40 @@ def test_ask_without_matching_chunks_does_not_call_model(tmp_path, monkeypatch):
     assert response.status_code == 200
     assert response.json()["sources"] == []
     assert "couldn't find relevant information" in response.json()["answer"]
+
+
+def test_ai_configuration_error_is_user_friendly_and_api_event_is_logged(
+    tmp_path, monkeypatch, caplog
+):
+    def fail_with_configuration_error(*args, **kwargs):
+        raise AnswerConfigurationError(
+            "Set AZURE_OPENAI_ENDPOINT and AZURE_OPENAI_API_KEY in backend/.env."
+        )
+
+    monkeypatch.setattr(
+        "backend.app.main.generate_answer", fail_with_configuration_error
+    )
+
+    with caplog.at_level(logging.INFO):
+        with TestClient(create_app(tmp_path)) as client:
+            session = client.post("/api/sessions").json()["session_id"]
+            headers = {"X-Session-ID": session}
+            client.post(
+                "/api/documents",
+                headers=headers,
+                files={"file": ("notes.txt", b"revenue increased", "text/plain")},
+            )
+            response = client.post(
+                "/api/ask", headers=headers, json={"question": "revenue"}
+            )
+
+    assert response.status_code == 503
+    assert "Azure" not in response.json()["detail"]
+    assert "AZURE_OPENAI" not in response.text
+    assert (
+        "api_event method=POST path=/api/ask status=503"
+        in caplog.text
+    )
 
 
 def test_summarize_returns_session_document_citations(tmp_path, monkeypatch):
